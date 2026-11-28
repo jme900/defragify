@@ -178,12 +178,18 @@ def raw(source, sid, cwd, stamps, prompts, title=None, files=(), committed=False
 
 
 def read_claude(since):
+    found = {}
     for path in PROJECTS.glob("*/*.jsonl"):
         if mtime(path) < since:
             continue
         stamps, prompts, files, branches = [], [], [], []
-        title, cwd, out_tokens, committed, seen = None, None, 0, False, set()
+        title, cwd, out_tokens, committed, seen, parent = None, None, 0, False, set(), None
         for d in jsonl(path):
+            # A side chat's file starts with a copy of its parent's lines, still under the parent's sessionId.
+            # Skip the copy and fold the side chat's own lines into the parent.
+            if d.get("sessionId", path.stem) != path.stem:
+                parent = parent or d["sessionId"]
+                continue
             if d.get("type") == "ai-title":
                 title = d.get("aiTitle") or title
             if not d.get("timestamp"):
@@ -214,7 +220,20 @@ def read_claude(since):
                     files.append(args["file_path"])
                 if block.get("name") in ("Bash", "PowerShell") and "git commit" in str(args.get("command", "")):
                     committed = True
-        yield raw("claude", path.stem, cwd, stamps, prompts, title, files, committed, out_tokens, branches)
+        s = raw("claude", parent or path.stem, cwd, stamps, prompts, title, files, committed, out_tokens, branches)
+        r = found.setdefault(s["id"], s)
+        if r is s:
+            continue
+        side, main = (s, r) if parent else (r, s)
+        main["stamps"] += side["stamps"]
+        main["prompts"] += side["prompts"]
+        main["files"] = list(dict.fromkeys(main["files"] + side["files"]))
+        main["branches"] = list(dict.fromkeys(main["branches"] + side["branches"]))
+        main["cwd"] = main["cwd"] or side["cwd"]
+        main["committed"] = main["committed"] or side["committed"]
+        main["out_tokens"] += side["out_tokens"]
+        found[s["id"]] = main
+    yield from found.values()
 
 
 def read_codex(since):
