@@ -168,11 +168,8 @@ footer { color: var(--muted); font-size: 11px; }
 .tk-x { border: 0; background: none; color: var(--muted); padding: 0; margin-left: 1px; cursor: pointer; font-size: 13px; line-height: 1; }
 .tk-x:hover { color: var(--ink); }
 .tk.muted { color: var(--muted); font-family: var(--sans); }
-.tk.failed { color: var(--fade); background: var(--fade-bg); font-family: var(--sans); }
 .tk-add { border: 1px dashed var(--line); background: none; color: var(--muted); border-radius: 4px; width: 20px; height: 18px; padding: 0; cursor: pointer; font-size: 13px; line-height: 1; }
 .tk-add:hover { color: var(--accent); border-color: var(--accent); }
-.tk-new { font-size: 11px; color: var(--accent); background: none; border: 0; padding: 0 2px; cursor: pointer; }
-.tk-new:hover { text-decoration: underline; }
 .tk-input { font-family: var(--mono); font-size: 11px; width: 170px; max-width: 100%; color: var(--ink); background: var(--bg);
   border: 1px solid var(--accent); border-radius: 4px; padding: 0 5px; line-height: 18px; outline: 0; }
 
@@ -277,11 +274,9 @@ const BY_SLUG = new Map(DATA.threads.map(t => [slug(t.name), { ...t, id: slug(t.
 
 // Your edits live in the page's database:
 //   state/<slug>    {name, at, status, removed, note, mergedInto, ticketsAdded, ticketsRemoved}
-//   requests/<slug> {name, status: pending|done|failed, via, ticket, message, at}
 // status/removed hold until a newer session or tracker change; a note until a newer session; links and merges until undone.
 const STATE = new Map();
-const REQ = new Map();
-let db = null, comments = null, canWrite = false;
+let db = null, canWrite = false;
 
 function rootOf(id, seen = new Set()) {
   const m = STATE.get(id)?.mergedInto;
@@ -317,8 +312,6 @@ function view() {
     t.age = Math.floor((now - new Date(t.last)) / DAY);
     t.left = DATA.window_days - t.age;
     const unlinked = new Set(parts.flatMap(p => STATE.get(p.id)?.ticketsRemoved || []));
-    const req = TRACK ? REQ.get(root) : null;
-    if (req?.status === "done" && req.ticket && !t.tickets.includes(req.ticket)) t.tickets.push(req.ticket);
     t.tickets = t.tickets.filter(id => !unlinked.has(id));
     // The tracker moves the card: it's only as far along as its least-advanced open ticket.
     const known = t.tickets.map(id => ENTRIES[id]).filter(e => e && e.column in LABEL);
@@ -342,8 +335,7 @@ function view() {
     t.noteEdited = !!(noteLive && typeof o.note === "string");
     if (t.noteEdited) t.note = o.note;
     t.moved = !!(live && o.status && o.status !== t.auto);
-    t.request = req || null;
-    t.untracked = TRACK && OPEN.has(t.status) && !t.tickets.length && req?.status !== "pending";
+    t.untracked = TRACK && OPEN.has(t.status) && !t.tickets.length;
     t.text = [t.name, t.note, t.summary, t.family, ...parts.map(p => p.name), ...t.tickets, ...t.projects, ...t.sessions.map(s => s.title)].join(" ").toLowerCase();
     return t;
   });
@@ -382,14 +374,9 @@ function ticketRow(t, isOpen) {
       (edit ? `<button class="tk-x" data-untick="${t.id}" data-tk="${esc(id)}" aria-label="Unlink ${esc(id)}">×</button>` : "") + `</span>`;
   });
   if (shown.length < t.tickets.length) chips.push(`<span class="tk muted" title="${esc(t.tickets.join(", "))}">+${t.tickets.length - shown.length}</span>`);
-  const r = t.request;
-  if (r?.status === "pending") chips.push(`<span class="tk muted" title="${r.via === "claude" ? "Sent to your open Claude session" : "Queued for the next /defragify run"}">Ticket requested…</span>`);
-  if (r?.status === "failed") chips.push(`<span class="tk failed" title="${esc(r.message || "")}">Ticket not created</span>`);
   if (edit) chips.push(addingFor === t.id
-    ? `<input class="tk-input" id="tk-add-${t.id}" data-tkinput="${t.id}" placeholder="ids or links ↵" autocomplete="off" aria-label="Link tickets">` +
-      (r?.status !== "pending" && t.status !== "dropped" && !t.removed
-        ? `<button class="tk-new" data-ticket="${t.id}" title="Have Claude write a new ticket for this">Create new</button>` : "")
-    : `<button class="tk-add" data-add-ticket="${t.id}" title="Link or create tickets" aria-label="Link or create tickets">+</button>`);
+    ? `<input class="tk-input" id="tk-add-${t.id}" data-tkinput="${t.id}" placeholder="ids or links ↵" autocomplete="off" aria-label="Link tickets">`
+    : `<button class="tk-add" data-add-ticket="${t.id}" title="Link tickets" aria-label="Link tickets">+</button>`);
   return chips.length ? `<div class="tickets">${chips.join("")}</div>` : "";
 }
 
@@ -606,32 +593,6 @@ async function patchState(id, patch, label) {
   await write(id, before, { ...(before || { name: nameOf(id) }), ...patch }, label);
 }
 
-async function requestTicket(id, el) {
-  const t = view().find(x => x.id === id);
-  if (!t || !db) return;
-  let via = "queue";
-  try {
-    if (comments && (await comments.canSendToClaude()) === "available") {
-      const anchor = await comments.anchorFor(el.closest(".card"));
-      await comments.sendToClaude({ anchor, text:
-        `defragify ticket request: create a ${DATA.tracker.kind} ticket for the thread "${t.name}" (board request requests/${id}). Follow the defragify skill's ticket request steps.` });
-      via = "claude";
-    }
-  } catch {}
-  const before = REQ.get(id);
-  const body = { name: t.name, status: "pending", via, at: new Date().toISOString() };
-  REQ.set(id, body);
-  render();
-  try {
-    await db.collection("requests").doc(id).set(body);
-    toast(via === "claude" ? `Ticket requested for ${t.name}. Claude is on it.` : `Ticket requested for ${t.name}. Queued for the next /defragify run.`);
-  } catch {
-    if (before) REQ.set(id, before); else REQ.delete(id);
-    render();
-    toast("The ticket request didn't save. Reload the page and try again.", null, true);
-  }
-}
-
 const toastBox = document.createElement("div");
 toastBox.className = "toasts";
 toastBox.setAttribute("aria-live", "polite");
@@ -690,7 +651,6 @@ wrap.addEventListener("click", ev => {
       ticketsAdded: (o.ticketsAdded || []).filter(x => x !== d.tk),
     }, `Unlinked ${d.tk} from ${nameOf(d.untick)}`);
   } else if (d.addTicket) { addingFor = d.addTicket; render(); }
-  else if (d.ticket) { addingFor = null; requestTicket(d.ticket, el); }
   else if (d.remove) {
     const t = view().find(x => x.id === d.remove);
     save(d.remove, { removed: !t.removed }, t.removed ? `Put ${t.name} back on the board` : `Removed ${t.name}`);
@@ -852,13 +812,7 @@ render();
   if (!db) { foot.textContent = baseFoot + " This view is read-only."; return; }
   const user = await window.claude.use("user");
   canWrite = (await user?.can("data.write")) !== false;
-  comments = await window.claude.use("comments");
   const timer = setTimeout(() => { foot.textContent = baseFoot + " Your saved changes can't be reached right now."; }, 10000);
-  db.collection("requests").onSnapshot(snap => {
-    REQ.clear();
-    for (const d of snap.docs) REQ.set(d.id, d.data());
-    render();
-  }, () => {});
   db.collection("state").onSnapshot(snap => {
     if (!snap.metadata.fromCache) { clearTimeout(timer); foot.textContent = baseFoot; }
     STATE.clear();

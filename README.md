@@ -87,14 +87,11 @@ Click a card to open it: a short summary of the thread, its tickets, hours, sess
 | Change the note | Click the pen next to it |
 | Remove a card | Trash icon, top right. Removed cards stay under View → Removed cards |
 | Link a ticket | `+` beside the tickets, then paste ids or links |
-| Get a new ticket written | `+`, then Create new. Claude reads every session in the thread and writes it |
 | Unlink a ticket | `×` on the ticket |
 | Narrow the time range | Today, 3 days, Week, 2 weeks or 30 days |
 | Undo | Every change shows a toast with Undo |
 
 Your changes stick. A card you move stays put until you work on that thread again or its tickets change. Merges and ticket links stay until you undo them.
-
-**Keep a session open** and run `/defragify` in it once a day. That session then handles Create new within a minute. With no session open, the request waits for your next run.
 
 ## Trackers
 
